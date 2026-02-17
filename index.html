@@ -274,9 +274,11 @@
         frameCount = 0;
       let gameSpeed = INITIAL_SPEED;
       let obstacles = [];
+      let fallingRasps = [];
       let clouds = [];
       let particles = [];
       let groundSegments = [];
+      let nextRaspDist = 300;
 
       // ─── SHEEP ────────────────────────────────────────────────────
       const sheep = {
@@ -553,6 +555,145 @@
         );
       }
 
+      // ─── FALLING RASPBERRIES ──────────────────────────────────────
+      function createFallingRasp() {
+        const x = 150 + Math.random() * (BASE_W - 200); // avoid edges
+        return {
+          x,
+          y: -20,
+          r: 10 + Math.random() * 6,
+          vy: 2.5 + Math.random() * 2,
+          rot: Math.random() * Math.PI * 2,
+          rotSpeed: (Math.random() - 0.5) * 0.15,
+          warningAlpha: 0,
+          landed: false,
+          splashLife: 0,
+        };
+      }
+
+      function maybeSpawnFallingRasp() {
+        // Start spawning after score > 5, frequency increases with speed
+        if (score < 5) return;
+        if (nextRaspDist <= 0) {
+          fallingRasps.push(createFallingRasp());
+          const gap = Math.max(
+            80,
+            260 - score * 2 - (gameSpeed - INITIAL_SPEED) * 10,
+          );
+          nextRaspDist = gap + Math.random() * 120;
+        }
+        nextRaspDist -= gameSpeed * 0.4;
+      }
+
+      function updateFallingRasps() {
+        fallingRasps = fallingRasps.filter(
+          (r) => r.y < BASE_H + 40 && r.splashLife < 1,
+        );
+        fallingRasps.forEach((r) => {
+          if (!r.landed) {
+            r.y += r.vy;
+            r.rot += r.rotSpeed;
+            r.vy += 0.12; // gravity
+            if (r.warningAlpha < 1)
+              r.warningAlpha = Math.min(1, r.warningAlpha + 0.04);
+          } else {
+            r.splashLife += 0.06;
+          }
+          const groundHit = GROUND_Y + sheep.h - r.r;
+          if (!r.landed && r.y >= groundHit) {
+            r.y = groundHit;
+            r.landed = true;
+            r.vy = 0;
+            // spawn splat particles
+            for (let i = 0; i < 6; i++) {
+              particles.push({
+                x: r.x,
+                y: r.y,
+                vx: (Math.random() - 0.5) * 5,
+                vy: -Math.random() * 3 - 1,
+                r: 2 + Math.random() * 3,
+                life: 1,
+                decay: 0.06,
+                color: ["#c0392b", "#e74c3c", "#922b21"][
+                  Math.floor(Math.random() * 3)
+                ],
+              });
+            }
+          }
+        });
+      }
+
+      function drawFallingRasps() {
+        fallingRasps.forEach((r) => {
+          if (r.landed) {
+            // Splat on ground
+            const alpha = 1 - r.splashLife;
+            ctx.globalAlpha = alpha;
+            ctx.fillStyle = "#c0392b";
+            ctx.beginPath();
+            ctx.ellipse(
+              r.x,
+              r.y + r.r * 0.5,
+              r.r * (1 + r.splashLife * 1.5),
+              r.r * 0.4,
+              0,
+              0,
+              Math.PI * 2,
+            );
+            ctx.fill();
+            ctx.globalAlpha = 1;
+            return;
+          }
+
+          // Warning shadow on ground (gets bigger/darker as raspberry approaches)
+          const groundY = GROUND_Y + sheep.h;
+          const distToGround = groundY - r.y;
+          const maxDist = BASE_H;
+          const shadowAlpha =
+            r.warningAlpha * (1 - distToGround / maxDist) * 0.7;
+          const shadowSize = r.r * (1 + (1 - distToGround / maxDist) * 1.5);
+          ctx.globalAlpha = Math.max(0, shadowAlpha);
+          ctx.fillStyle = "#8B0000";
+          ctx.beginPath();
+          ctx.ellipse(r.x, groundY - 2, shadowSize, 4, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Warning arrow above if coming fast
+          if (r.y < 30 && r.warningAlpha > 0.5) {
+            ctx.globalAlpha = 0.8;
+            ctx.fillStyle = "#e74c3c";
+            ctx.font = "bold 16px Nunito";
+            ctx.textAlign = "center";
+            ctx.fillText("⚠", r.x, 22);
+          }
+
+          ctx.globalAlpha = 1;
+
+          // Draw the raspberry itself, rotating
+          ctx.save();
+          ctx.translate(r.x, r.y);
+          ctx.rotate(r.rot);
+          drawRaspberry(0, 0, r.r);
+          ctx.restore();
+        });
+        ctx.globalAlpha = 1;
+      }
+
+      function checkFallingRaspCollision() {
+        const sx = sheep.x + 10,
+          sy = sheep.y + 5;
+        const sw = sheep.w - 16,
+          sh = sheep.h - 8;
+        for (const r of fallingRasps) {
+          if (r.landed) continue;
+          const dx = sx + sw / 2 - r.x;
+          const dy = sy + sh / 2 - r.y;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          if (dist < r.r + Math.min(sw, sh) * 0.45) return true;
+        }
+        return false;
+      }
+
       // ─── CLOUDS ───────────────────────────────────────────────────
       function createCloud(x) {
         return {
@@ -776,9 +917,13 @@
           obstacles.forEach((ob) => (ob.x -= gameSpeed));
           obstacles = obstacles.filter((ob) => ob.x > -100);
 
+          // Falling raspberries
+          maybeSpawnFallingRasp();
+          updateFallingRasps();
+
           sheep.update();
 
-          if (checkCollision()) {
+          if (checkCollision() || checkFallingRaspCollision()) {
             state = "dead";
             spawnDeathParticles(sheep.x + sheep.w / 2, sheep.y + sheep.h / 2);
             if (score > best) best = score;
@@ -789,6 +934,9 @@
 
         // Draw obstacles
         obstacles.forEach(drawObstacle);
+
+        // Draw falling raspberries
+        drawFallingRasps();
 
         // Draw sheep
         sheep.draw();
@@ -823,8 +971,10 @@
         frameCount = 0;
         gameSpeed = INITIAL_SPEED;
         obstacles = [];
+        fallingRasps = [];
         particles = [];
         nextObstacleDist = 200;
+        nextRaspDist = 300;
         sheep.reset();
         scoreDisplay.textContent = "🌿 0";
         overlay.classList.add("hidden");
